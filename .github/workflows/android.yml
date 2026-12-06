@@ -1,0 +1,133 @@
+name: Build Android APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore Android project
+        shell: bash
+        run: |
+          mkdir -p 'app'
+          cat > 'app/build.gradle' <<'END_SOURCE_0'
+          plugins { id 'com.android.application' }
+          android {
+           namespace 'com.tokenultra.app'
+           compileSdk 34
+           defaultConfig { applicationId 'com.tokenultra.app'; minSdk 23; targetSdk 34; versionCode 1; versionName '1.0' }
+           compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+          }
+          END_SOURCE_0
+          mkdir -p 'app/src/main'
+          cat > 'app/src/main/AndroidManifest.xml' <<'END_SOURCE_1'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+           <application android:label="Token Generator Ultra" android:icon="@drawable/token_icon" android:allowBackup="false" android:theme="@android:style/Theme.Material.NoActionBar">
+            <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden">
+             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+            </activity>
+           </application>
+          </manifest>
+          END_SOURCE_1
+          mkdir -p 'app/src/main/java/com/tokenultra/app'
+          cat > 'app/src/main/java/com/tokenultra/app/MainActivity.java' <<'END_SOURCE_2'
+          package com.tokenultra.app;
+
+          import android.app.Activity;
+          import android.content.*;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.graphics.Color;
+          import android.graphics.Typeface;
+          import android.view.View;
+          import android.widget.*;
+          import java.io.*;
+          import java.security.SecureRandom;
+          import java.nio.charset.StandardCharsets;
+          import java.util.concurrent.ExecutorService;
+          import java.util.concurrent.Executors;
+
+          public class MainActivity extends Activity {
+              private static final int SAVE=42;
+              private final ExecutorService worker=Executors.newSingleThreadExecutor();
+              private final SecureRandom random=new SecureRandom();
+              private EditText count; private Spinner length, alphabet, format;
+              private TextView status, preview; private ProgressBar progress;
+              private Button generate, save, copy; private File output;
+              private String first="", extension="txt"; private boolean busy;
+              private final int bg=0xff101b30, fg=0xffe9f1ff, accent=0xff4de1b5;
+              private int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
+              private TextView label(String s,int size){TextView t=new TextView(this);t.setText(s);t.setTextSize(size);t.setTextColor(fg);return t;}
+              private Spinner options(String... values){Spinner s=new Spinner(this);ArrayAdapter<String> a=new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,values);s.setAdapter(a);return s;}
+              private Button button(String s){Button b=new Button(this);b.setText(s);b.setAllCaps(false);return b;}
+              @Override public void onCreate(Bundle state){super.onCreate(state);getWindow().setStatusBarColor(bg);getWindow().setNavigationBarColor(bg);
+                  ScrollView scroll=new ScrollView(this); LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setPadding(dp(20),dp(24),dp(20),dp(24));root.setBackgroundColor(bg);scroll.addView(root);setContentView(scroll);
+                  TextView title=label("Token Generator Ultra",25);title.setTypeface(null,Typeface.BOLD);title.setTextColor(accent);root.addView(title);
+                  root.addView(label("Локальные ключи • без интернета и подписки",14));
+                  root.addView(label("Количество (1–1 000 000)",16)); count=new EditText(this);count.setInputType(2);count.setText("1000");root.addView(count);
+                  root.addView(label("Длина токена",16));length=options("32","64","128","256");length.setSelection(1);root.addView(length);
+                  root.addView(label("Алфавит",16));alphabet=options("HEX (0–9, a–f)","Base64URL (A–Z, a–z, 0–9, -_)");alphabet.setSelection(1);root.addView(alphabet);
+                  root.addView(label("Формат файла",16));format=options("TXT","JSON","CSV");root.addView(format);
+                  generate=button("Сгенерировать токены");save=button("Сохранить файл");copy=button("Копировать первые 10");save.setEnabled(false);copy.setEnabled(false);root.addView(generate);root.addView(save);root.addView(copy);
+                  progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);progress.setMax(100);root.addView(progress);
+                  status=label("Готов к работе",15);status.setTextColor(accent);root.addView(status);preview=label("",13);preview.setTypeface(Typeface.MONOSPACE);preview.setTextIsSelectable(true);root.addView(preview);
+                  root.addView(label("Важно: это собственные случайные ключи, а не кредиты или API-ключи сторонних ИИ. Не публикуйте секретные ключи.",13));
+                  generate.setOnClickListener(v->start());save.setOnClickListener(v->{if(output==null||busy)return;Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);i.setType(extension.equals("json")?"application/json":extension.equals("csv")?"text/csv":"text/plain");i.putExtra(Intent.EXTRA_TITLE,"tokens."+extension);try{startActivityForResult(i,SAVE);}catch(ActivityNotFoundException e){status.setText("Нет приложения для сохранения файлов");}});
+                  copy.setOnClickListener(v->{((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("Tokens",first));Toast.makeText(this,"Скопировано",Toast.LENGTH_SHORT).show();});
+              }
+              private void start(){if(busy)return; final int n;try{n=Integer.parseInt(count.getText().toString().trim());if(n<1||n>1000000)throw new NumberFormatException();}catch(NumberFormatException e){count.setError("Введите число от 1 до 1 000 000");return;}
+                  final int len=Integer.parseInt(length.getSelectedItem().toString());final String chars=alphabet.getSelectedItemPosition()==0?"0123456789abcdef":"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";final String ext=format.getSelectedItem().toString().toLowerCase(java.util.Locale.ROOT);
+                  long need=(long)n*(len+5)+4096;if(getCacheDir().getUsableSpace()<need+10485760){status.setText("Недостаточно свободной памяти");return;}
+                  if(output!=null){output.delete();output=null;}first="";preview.setText("");progress.setProgress(0);status.setText("Генерация…");setBusy(true);
+                  worker.execute(()->{File temp=null;try{temp=File.createTempFile("token-","."+ext,getCacheDir());StringBuilder sample=new StringBuilder();byte[] bytes=new byte[len];char[] token=new char[len];int mask=chars.length()-1;
+                      try(BufferedWriter w=new BufferedWriter(new OutputStreamWriter(new FileOutputStream(temp),StandardCharsets.UTF_8),65536)){
+                          if(ext.equals("json"))w.write("[\n");if(ext.equals("csv"))w.write("token\n");
+                          for(int i=0;i<n;i++){random.nextBytes(bytes);for(int j=0;j<len;j++)token[j]=chars.charAt(bytes[j]&mask);if(ext.equals("json")){if(i>0)w.write(",\n");w.write('"');w.write(token);w.write('"');}else{w.write(token);w.newLine();}if(i<10){if(i>0)sample.append('\n');sample.append(token);}if(i%Math.max(1,n/100)==0){final int percent=(int)(100L*i/n);runOnUiThread(()->progress.setProgress(percent));}}
+                          if(ext.equals("json"))w.write("\n]\n");
+                      }
+                      final File completed=temp;final String shown=sample.toString();runOnUiThread(()->{output=completed;first=shown;extension=ext;preview.setText(shown);progress.setProgress(100);status.setText("Готово: "+n+" токенов");setBusy(false);});
+                  }catch(Exception e){if(temp!=null)temp.delete();runOnUiThread(()->{status.setText("Ошибка: "+e.getMessage());setBusy(false);});}});
+              }
+              private void setBusy(boolean value){busy=value;generate.setEnabled(!value);save.setEnabled(!value&&output!=null);copy.setEnabled(!value&&!first.isEmpty());}
+              @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request!=SAVE||result!=RESULT_OK||data==null||data.getData()==null||output==null)return;final Uri uri=data.getData();final File src=output;setBusy(true);status.setText("Сохранение…");worker.execute(()->{try(InputStream in=new FileInputStream(src);OutputStream out=getContentResolver().openOutputStream(uri,"w")){if(out==null)throw new IOException("Файл недоступен");byte[] b=new byte[65536];int r;while((r=in.read(b))!=-1)out.write(b,0,r);runOnUiThread(()->{status.setText("Файл сохранён");setBusy(false);});}catch(Exception e){runOnUiThread(()->{status.setText("Ошибка сохранения: "+e.getMessage());setBusy(false);});}});}
+              @Override protected void onDestroy(){worker.shutdown();super.onDestroy();}
+          }
+          END_SOURCE_2
+          mkdir -p 'app/src/main/res/drawable'
+          cat > 'app/src/main/res/drawable/token_icon.xml' <<'END_SOURCE_3'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+           <path android:fillColor="#10213C" android:pathData="M0,0H108V108H0Z"/>
+           <path android:fillColor="#4DE1B5" android:pathData="M54,13L91,34V74L54,95L17,74V34Z"/>
+           <path android:fillColor="#10213C" android:pathData="M33,35H75V45H59V75H49V45H33Z"/>
+          </vector>
+          END_SOURCE_3
+          mkdir -p '.'
+          cat > 'build.gradle' <<'END_SOURCE_4'
+          plugins { id 'com.android.application' version '8.5.2' apply false }
+          END_SOURCE_4
+          mkdir -p '.'
+          cat > 'settings.gradle' <<'END_SOURCE_5'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); mavenCentral() } }
+          rootProject.name = 'TokenGeneratorUltra'
+          include ':app'
+          END_SOURCE_5
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - run: sdkmanager 'platforms;android-34' 'build-tools;34.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - run: gradle --no-daemon :app:assembleDebug
+      - run: cp app/build/outputs/apk/debug/app-debug.apk TokenGeneratorUltra.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TokenGeneratorUltra-APK
+          path: TokenGeneratorUltra.apk
